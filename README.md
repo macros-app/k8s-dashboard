@@ -32,19 +32,36 @@ pod shell), `lib-transient` (the `?` popup), and `run-with-timer` (auto-refresh)
 
 ## Install
 
+### Settings › Plugins (recommended)
+
+Open **Settings › Plugins** (`Cmd-,` on macOS / `Ctrl-,` on Windows and Linux,
+or **Macros › Plugins…**), paste the repository URL, and click **Install**:
+
+```
+https://github.com/macros-app/k8s-dashboard
+```
+
+The bundled `plugin.json` manifest configures the entry point and exposes every
+option as a native control in **Settings › Plugins**. You can also add a local
+checkout with **Add Local Folder…**.
+
+### Declarative (`init.scm`)
+
 Add this to your `init.scm` — the package is cloned from git on first launch and
 its entry file, `k8s-dashboard.scm`, is loaded:
 
 ```scheme
-(package-install "https://codeberg.org/macros-app/k8s-dashboard")
+(package-install "https://github.com/macros-app/k8s-dashboard")
 ```
 
-To use `/bin/sh` instead of the default `/bin/bash` for the pod shell, set it in
-the package's `'config` thunk (runs after the package loads):
+To configure options in `init.scm`, set them in the package's `'config` thunk (or
+anywhere in `init.scm`):
 
 ```scheme
-(package-install "https://codeberg.org/macros-app/k8s-dashboard"
-  'config (lambda () (set-option "k8s-shell" "/bin/sh")))
+(package-install "https://github.com/macros-app/k8s-dashboard"
+  'config (lambda ()
+            (set-option "k8s-shell" "/bin/sh")
+            (set-option "k8s-auto-refresh-ms" 10000)))
 ```
 
 The repo is cloned only when its directory is absent, so only the first launch
@@ -76,7 +93,7 @@ In the `*k8s-dashboard*` buffer:
 | `j` `k` / arrows | move by line (`n` `p` under plain Emacs)                             |
 | `G` `C-d` `C-u` `/` `n` | evil/helix: bottom, half-page, search, next match             |
 | `d`          | `kubectl describe` the resource at point → `*k8s-describe*`               |
-| `l`          | logs — the last `*k8s-log-tail*` lines (default 500); on a container row, that container's |
+| `l`          | logs — the last `k8s-log-tail` lines (default 500); on a container row, that container's |
 | `s`          | **pod:** open a shell (`exec -it`) in a half-screen terminal · **deployment / statefulset:** scale |
 | `S`          | **pod:** open a shell in the full window                                 |
 | `y`          | `get -o yaml` the resource at point, in a real yaml buffer (see below)   |
@@ -197,13 +214,13 @@ can `d` / `y` like any other:
 - a pod in an error state, or one that has restarted (with the last reason)
 - a failed Job, a PVC that isn't Bound
 
-Below them are the most recent `*k8s-max-events*` (15) Warning events. The header
+Below them are the most recent `k8s-max-events` (default 15) Warning events. The header
 line shows the number of checks, so you see them without scrolling.
 
 ## Trends
 
 Each refresh records cluster-average CPU and memory usage (from `kubectl top
-nodes`); the Trends section plots the last `*k8s-history*` (40) samples with
+nodes`); the Trends section plots the last `k8s-history` (default 40) samples with
 lib-plot. Turn on auto-refresh (`a`) and it fills in at one sample per interval.
 The y axis zooms to the data (1.5× the peak, 20–100%) so a quiet cluster doesn't
 flatten onto the axis. History is kept in memory and resets when you switch
@@ -256,7 +273,7 @@ files live under `$TMPDIR/k8s-dashboard/`.
 
 ## Logs
 
-`l` on a pod opens the last `*k8s-log-tail*` lines (default 500) in a read-only
+`l` on a pod opens the last `k8s-log-tail` lines (default 500) in a read-only
 `*k8s-logs:<pod>*` buffer; on a container row, that container's logs in
 `*k8s-logs:<pod>/<container>*`. It's a snapshot — press `l` again to refresh.
 
@@ -271,7 +288,7 @@ per-row keys. Press a key to run it; `q`, `Esc`, or `C-g` dismiss it.
 
 ## Auto-refresh
 
-`a` toggles a self-rearming poll timer (`*k8s-auto-refresh-ms*`, default 5s). While
+`a` toggles a self-rearming poll timer (`k8s-auto-refresh-ms`, default 5000 ms). While
 the dashboard is in front it refreshes normally, preserving point; while you're
 in another buffer — reading logs, a describe, anything — it refreshes the
 dashboard **silently in place** and never swaps focus back to it. Polling stops
@@ -301,26 +318,36 @@ copy commands instead, all via `clipboard-set` (so `cmd-v` in another app works)
 
 ## Configuration
 
-Two settings live in the editor's **option store**, so you can set them any time
-(order-independent) with `set-option`:
+All settings are declared as typed plugin options (via `plugin.json` and
+`define-option`), so you can edit them live in **Settings › Plugins** or set
+them in `init.scm` with `set-option` (order-independent):
+
+| Option | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `k8s-command` | string | `"kubectl"` | `kubectl` executable (use an absolute path if not on GUI `PATH`) |
+| `k8s-node-group-label` | string | `""` | Node label for grouping pools (`""` = auto-detect) |
+| `k8s-auto-refresh-ms` | int | `5000` | Auto-refresh interval in milliseconds (`1000`–`60000`) |
+| `k8s-history` | int | `40` | Usage samples kept for sparklines and the Trends chart (`5`–`200`) |
+| `k8s-max-events` | int | `15` | Most recent Warning events shown (`0`–`200`) |
+| `k8s-log-tail` | int | `500` | Log lines fetched by `l` (`10`–`10000`) |
+| `k8s-shell` | string | `"/bin/bash"` | Shell run inside pods by `s` / `S` |
+| `k8s-shell-focus` | enum | `"terminal"` | Focus after split shell: `"terminal"` or `"dashboard"` |
+| `k8s-shell-keep-on-exit` | bool | `#f` | Keep a dead shell's buffer and scrollback after exit |
+
+Example `init.scm` configuration:
 
 ```scheme
-(set-option "k8s-shell" "/bin/sh")                          ; pod shell (default /bin/bash)
-(set-option "k8s-shell-focus" "dashboard")                  ; stay on the dashboard after `s` (default "terminal")
-(set-option "k8s-shell-keep-on-exit" "true")                ; keep a dead shell's buffer (default: close it)
-(set-option "k8s-node-group-label" "topology.kubernetes.io/zone")  ; node grouping ("" = auto)
+(set-option "k8s-command" "/opt/homebrew/bin/kubectl")
+(set-option "k8s-shell" "/bin/sh")
+(set-option "k8s-shell-focus" "dashboard")
+(set-option "k8s-shell-keep-on-exit" #t)
+(set-option "k8s-node-group-label" "topology.kubernetes.io/zone")
+(set-option "k8s-auto-refresh-ms" 10000)
+(set-option "k8s-log-tail" 1000)
 ```
 
-The rest are Scheme vars — to change one, edit its default in `k8s-dashboard.scm`
-(a pre-load `(define …)` in `init.scm` won't take; see the note below):
-
-| Var                   | Default     | Meaning                          |
-| --------------------- | ----------- | -------------------------------- |
-| `*k8s-command*`       | `"kubectl"` | kubectl executable               |
-| `*k8s-log-tail*`      | `500`       | log lines fetched by `l`         |
-| `*k8s-auto-refresh-ms*` | `5000`    | auto-refresh interval (ms)       |
-| `*k8s-history*`       | `40`        | usage samples kept for sparklines and the trend chart |
-| `*k8s-max-events*`    | `15`        | most recent Warning events shown |
+Changes to `k8s-node-group-label`, `k8s-max-events`, and `k8s-history` re-render
+an open dashboard immediately via `add-option-watcher`.
 
 Faces are user-overridable — redefine after loading (and re-apply after a
 `load-theme`, which wipes the palette):
@@ -331,13 +358,6 @@ Faces are user-overridable — redefine after loading (and re-apply after a
 
 Faces: `k8s-header`, `k8s-section`, `k8s-ok`, `k8s-warn`, `k8s-err`, `k8s-dim`,
 `k8s-accent` (sparklines). The trend chart uses lib-plot's `plot-series-*` faces.
-
-> **Why the option store, not `(define *k8s-shell* …)`?** A loaded package is its
-> own Steel compilation unit: its own `(define *foo* …)` shadows any value you
-> `define` beforehand, and neither an external `set!` nor a direct call to a
-> package function from `init.scm` reaches it (the function isn't defined yet when
-> `init.scm` compiles). `set-option` sidesteps all of that — it writes the
-> editor's Rust-side option map, which the package reads at use time.
 
 ## Customizing keys
 
