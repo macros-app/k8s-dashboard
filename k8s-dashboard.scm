@@ -29,42 +29,140 @@
 ;;;   yourself if you want a key — this package adds no global bindings).
 ;;;
 ;;; Self-contained apart from lib-section, lib-transient and lib-plot (all ship
-;;; with the editor). `kubectl` must be on PATH — override with the *k8s-command*
-;;; default (see the README config caveat). `kubectl top` (metrics-server) is
+;;; with the editor). `kubectl` must be on PATH — or set the `k8s-command`
+;;; option in Settings → Plugins or init.scm. `kubectl top` (metrics-server) is
 ;;; optional: without it the usage columns, sparklines and trend chart are omitted.
 
 ;; ── configuration ────────────────────────────────────────────────────────────
-(define *k8s-command* "kubectl")     ; the kubectl executable
-(define *k8s-log-tail* 500)          ; lines fetched by the logs (l) command
-(define *k8s-auto-refresh-ms* 5000)  ; poll interval when auto-refresh is on
-(define *k8s-history* 40)            ; usage samples kept for sparklines / trends
-(define *k8s-max-events* 15)         ; most recent Warning events shown
+;; Every setting is a typed Macros plugin option (declared in plugin.json and
+;; via `define-option`), so users can configure it either in Settings → Plugins
+;; or via `(set-option …)` in init.scm regardless of load order.
+;;
+;; Using `*package-directory*`'s basename as the plugin ID ensures `define-option`
+;; merges cleanly with `plugin.json` under Settings → Plugins whether installed
+;; from GitHub, Codeberg, a local folder, or init.scm.
+(define k8s--plugin-id
+  (if (and (string? *package-directory*) (not (equal? *package-directory* "")))
+      (basename *package-directory*)
+      "k8s-dashboard"))
 
-;; The shell `s` runs inside a pod (via `kubectl exec -it`). Configured through
-;; the editor's OPTION store, not a Scheme var — a plain `(define *k8s-shell* …)`
-;; before load is clobbered by the package's own define, and a loaded file's own
-;; vars can't be set! from init.scm (each file is its own Steel unit). `set-option`
-;; writes to the Rust-side option map, so this reads cleanly regardless of load
-;; order:  (set-option "k8s-shell" "/bin/sh")  in init.scm.
-(define (k8s--shell)
-  (let ((v (get-option "k8s-shell")))
-    (if (and (string? v) (not (equal? v ""))) v "/bin/bash")))
-;; Where focus lands after `s` opens a pod shell: "terminal" (default — type
-;; straight away) or "dashboard" (keep browsing; `C-x o` jumps into the shell):
-;;   (set-option "k8s-shell-focus" "dashboard")
+(define-option "k8s-command"
+  'plugin      k8s--plugin-id
+  'label       "kubectl executable"
+  'description "Path or name of the kubectl binary (use an absolute path if not on GUI PATH)."
+  'type        "string"
+  'default     "kubectl")
+
+(define-option "k8s-node-group-label"
+  'plugin      k8s--plugin-id
+  'label       "Node group label"
+  'description "Node label used to group nodes into pools (empty = auto-detect cloud pool label)."
+  'type        "string"
+  'default     "")
+
+(define-option "k8s-auto-refresh-ms"
+  'plugin      k8s--plugin-id
+  'label       "Auto-refresh interval (ms)"
+  'description "Polling interval in milliseconds when auto-refresh is enabled."
+  'type        "int"
+  'default     5000
+  'min         1000
+  'max         60000
+  'step        1000)
+
+(define-option "k8s-history"
+  'plugin      k8s--plugin-id
+  'label       "Metrics history samples"
+  'description "Number of CPU and memory samples retained for sparklines and the Trends chart."
+  'type        "int"
+  'default     40
+  'min         5
+  'max         200
+  'step        5)
+
+(define-option "k8s-max-events"
+  'plugin      k8s--plugin-id
+  'label       "Max warning events"
+  'description "Maximum number of recent Warning events shown in the Warnings section."
+  'type        "int"
+  'default     15
+  'min         0
+  'max         200
+  'step        5)
+
+(define-option "k8s-log-tail"
+  'plugin      k8s--plugin-id
+  'label       "Log tail lines"
+  'description "Number of recent log lines fetched by the logs (l) command."
+  'type        "int"
+  'default     500
+  'min         10
+  'max         10000
+  'step        50)
+
+(define-option "k8s-shell"
+  'plugin      k8s--plugin-id
+  'label       "Pod shell"
+  'description "Shell executable run inside pods by kubectl exec -it."
+  'type        "string"
+  'default     "/bin/bash")
+
+(define-option "k8s-shell-focus"
+  'plugin      k8s--plugin-id
+  'label       "Pod shell focus"
+  'description "Which pane keeps focus after opening a split pod shell."
+  'type        "enum"
+  'default     "terminal"
+  'choices     '("terminal" "dashboard"))
+
+(define-option "k8s-shell-keep-on-exit"
+  'plugin      k8s--plugin-id
+  'label       "Keep exited shell buffer"
+  'description "Keep the pod shell pane and scrollback open after the shell exits."
+  'type        "bool"
+  'default     #f)
+
+;; Typed option readers (accept native typed values from Settings / set-option
+;; as well as legacy string values from older init.scm configs).
+(define (k8s--option-str key default)
+  (let ((v (get-option key)))
+    (if (and (string? v) (not (equal? (trim v) ""))) (trim v) default)))
+
+(define (k8s--option-str-allow-empty key default)
+  (let ((v (get-option key)))
+    (if (string? v) (trim v) default)))
+
+(define (k8s--option-int key default min-val)
+  (let* ((v (get-option key))
+         (n (cond ((number? v) (exact (round v)))
+                  ((string? v)
+                   (let ((parsed (string->number (trim v))))
+                     (if (number? parsed) (exact (round parsed)) #f)))
+                  (else #f))))
+    (if n (max min-val n) default)))
+
+(define (k8s--option-bool key default)
+  (let ((v (get-option key)))
+    (cond ((boolean? v) v)
+          ((number? v) (not (= v 0)))
+          ((string? v)
+           (let ((low (string-downcase (trim v))))
+             (cond ((member low '("true" "t" "yes" "1" "on")) #t)
+                   ((member low '("false" "f" "no" "0" "off")) #f)
+                   (else default))))
+          (else default))))
+
+(define (k8s--command) (k8s--option-str "k8s-command" "kubectl"))
+(define (k8s--log-tail) (k8s--option-int "k8s-log-tail" 500 1))
+(define (k8s--auto-refresh-ms) (k8s--option-int "k8s-auto-refresh-ms" 5000 1000))
+(define (k8s--history) (k8s--option-int "k8s-history" 40 1))
+(define (k8s--max-events) (k8s--option-int "k8s-max-events" 15 0))
+(define (k8s--shell) (k8s--option-str "k8s-shell" "/bin/bash"))
 (define (k8s--shell-focus-dashboard?)
-  (equal? (get-option "k8s-shell-focus") "dashboard"))
-;; When a pod shell exits (`exit`, pod deleted, connection dropped) its pane and
-;; buffer close automatically. Keep the dead buffer around instead with:
-;;   (set-option "k8s-shell-keep-on-exit" "true")
-;; (Opt-OUT via a truthy value: an unset option and `#f` both read back as #f.)
-(define (k8s--shell-keep-on-exit?)
-  (let ((v (get-option "k8s-shell-keep-on-exit")))
-    (or (eq? v #t) (equal? v "true"))))
-;; Node label to group Nodes by, via the option store (read by k8s--node-group-label):
-;;   (set-option "k8s-node-group-label" "topology.kubernetes.io/zone")
-;; Unset / "" = auto-detect the cloud node-pool label (EKS / GKE / Karpenter /
-;; AKS). Nodes stay flat unless grouping yields 2+ groups.
+  (let ((v (get-option "k8s-shell-focus")))
+    (or (equal? v "dashboard") (eq? v 'dashboard))))
+(define (k8s--shell-keep-on-exit?) (k8s--option-bool "k8s-shell-keep-on-exit" #f))
+(define (k8s--node-group-label) (k8s--option-str-allow-empty "k8s-node-group-label" ""))
 
 ;; ── faces ─────────────────────────────────────────────────────────────────────
 ;; User-overridable: redefine any of these in init.scm. Re-apply after a
@@ -234,8 +332,8 @@
 (define (k8s--created o) (or (k8s--epoch (k8s--js o 'metadata 'creationTimestamp)) 0))
 
 ;; ── kubectl plumbing ──────────────────────────────────────────────────────────
-(define (k8s--run args) (call-process *k8s-command* args))
-(define (k8s--run-full args) (call-process-full *k8s-command* args ""))
+(define (k8s--run args) (call-process (k8s--command) args))
+(define (k8s--run-full args) (call-process-full (k8s--command) args ""))
 ;; kubectl namespace flag for a namespaced GET: `-A` in all-namespaces mode, else
 ;; `-n <ns>`. Cluster-scoped kinds (nodes) pass namespaced?=#f and get nothing.
 (define (k8s--get-ns-args namespaced?)
@@ -310,7 +408,7 @@
          (lambda (key)
            (make-process "/bin/sh"
                          (append (list "-c" k8s--fetch-script "sh" (k8s--fetch-path key)
-                                       *k8s-command*)
+                                       (k8s--command))
                                  (k8s--fetch-args key))
                          'k8s--noop (k8s--done-callback key)))
          k8s--fetch-keys))))
@@ -395,11 +493,13 @@
              (else (loop (cdr ls) name cpu mem pods pmax acc))))))))
 
 ;; Usage history for the sparklines and trend chart: one sample per refresh,
-;; at most *k8s-history* per key. Keys not seen this round (deleted pods) drop.
+;; at most (k8s--history) per key. Keys not seen this round (deleted pods) drop.
 (define (k8s--hist key)
-  (let ((h (k8s--st 'hist))) (or (and h (hash-try-get h key)) '())))
+  (let* ((h (k8s--st 'hist))
+         (vals (or (and h (hash-try-get h key)) '())))
+    (k8s--last-n vals (k8s--history))))
 (define (k8s--hist-push h key v)
-  (if v (hash-insert h key (k8s--last-n (append (k8s--hist key) (list v)) *k8s-history*)) h))
+  (if v (hash-insert h key (k8s--last-n (append (k8s--hist key) (list v)) (k8s--history))) h))
 (define (k8s--update-hist! tnodes tpods)
   (let* ((h (foldl (lambda (n h)
                      (k8s--hist-push (k8s--hist-push h (string-append "cpu:" (car n)) (nth n 1))
@@ -721,12 +821,8 @@
          '() groups))
 
 ;; ── nodes ─────────────────────────────────────────────────────────────────────
-;; Configured node-pool label (option store, "" = auto-detect). See k8s--shell
-;; for why config lives in the option store rather than a Scheme var.
-(define (k8s--node-group-label)
-  (let ((v (get-option "k8s-node-group-label"))) (if (string? v) v "")))
-;; The label(s) to try for a node's pool — the configured one, else the known
-;; cloud node-pool labels in priority order.
+;; The label(s) to try for a node's pool — the configured `k8s-node-group-label`
+;; option, else the known cloud node-pool labels in priority order.
 (define (k8s--node-group-candidates)
   (let ((lbl (k8s--node-group-label)))
     (if (equal? lbl "")
@@ -1330,7 +1426,7 @@
     (append nodes spread hpas pods jobs pvcs)))
 (define (k8s--emit-warnings d checks)
   (let* ((ev (hash-ref d 'events))
-         (rows (if (null? ev) '() (k8s--last-n (cdr ev) *k8s-max-events*))))
+         (rows (if (null? ev) '() (k8s--last-n (cdr ev) (k8s--max-events)))))
     (section-open 'k8s-events (k8s--count-label "Warnings" (+ (length checks) (length rows))) "k8s-section")
     (when (and (null? checks) (null? rows)) (section-line "    (no warnings)" "k8s-dim"))
     (for-each (lambda (c) (k8s--emit-row "  " (list (car c) '()) (nth c 1) (nth c 2))) checks)
@@ -1517,13 +1613,13 @@
           (open-file path))
         (message "k8s: point is not on a resource"))))
 
-;; ── logs (last *k8s-log-tail* lines) ──────────────────────────────────────────
+;; ── logs (last k8s-log-tail lines) ────────────────────────────────────────────
 ;; On a container row (an expanded pod), that container's logs.
 (define-command (k8s-logs)
   (let ((r (k8s--resource-at)))
     (when (k8s--require-kind r "pod" "pod for logs")
       (let* ((name (nth r 2)) (c (k8s--container-of r))
-             (out (k8s--run (append (list "logs" (string-append "--tail=" (number->string *k8s-log-tail*))
+             (out (k8s--run (append (list "logs" (string-append "--tail=" (number->string (k8s--log-tail)))
                                           "-n" (nth r 3) name)
                                     (if c (list "-c" c) '())))))
         (render-buffer (string-append "*k8s-logs:" name (if c (string-append "/" c) "") "*")
@@ -1550,7 +1646,7 @@
       (split-window-below)                   ; half-height pane across the bottom
       (other-window))                        ; the terminal opens in the new pane
     (make-terminal (string-append k8s--shell-prefix pod (if container (string-append "/" container) "") "*")
-                   *k8s-command*
+                   (k8s--command)
                    (append (list "exec" "-it" pod "-n" ns)
                            (if container (list "-c" container) '())
                            (list "--" sh))
@@ -1640,13 +1736,12 @@
                (string-append "k8s: namespace " (k8s--st 'namespace))))
   (k8s-refresh))
 ;; Set the node-grouping label at runtime (empty = auto-detect). Writes the
-;; option store, so `k8s--node-group-label` reads it back. Configure statically
-;; with `(set-option "k8s-node-group-label" …)`; this command adds M-x + redraw.
+;; option store; the `k8s-node-group-label` option watcher re-renders the
+;; dashboard once the updated option is applied.
 (define (k8s--apply-node-group-label label)
   (let ((lbl (trim-end (trim-start label))))
     (set-option "k8s-node-group-label" lbl)
-    (message (string-append "k8s: node grouping by " (if (equal? lbl "") "(auto)" lbl)))
-    (when (equal? (current-buffer) "*k8s-dashboard*") (k8s--render-data #f))))
+    (message (string-append "k8s: node grouping by " (if (equal? lbl "") "(auto)" lbl)))))
 (define-command (k8s-set-node-group-label . rest)
   (if (null? rest)
       (read-string "Node group label (empty = auto): " k8s--apply-node-group-label)
@@ -1725,7 +1820,7 @@
 (define (k8s--arm-timer)
   (when (not (k8s--st 'timer-armed))
     (k8s--st! 'timer-armed #t)
-    (run-with-timer *k8s-auto-refresh-ms* "k8s--tick")))
+    (run-with-timer (k8s--auto-refresh-ms) "k8s--tick")))
 (define-command (k8s--tick)
   (k8s--st! 'timer-armed #f)
   (when (and (k8s--st 'auto) (member "*k8s-dashboard*" (buffer-names)))
@@ -1735,14 +1830,26 @@
   (k8s--st! 'auto (not (k8s--st 'auto)))
   (if (k8s--st 'auto)
       (begin (message (string-append "k8s: auto-refresh on ("
-                                     (number->string (quotient *k8s-auto-refresh-ms* 1000)) "s)"))
+                                     (number->string (quotient (k8s--auto-refresh-ms) 1000)) "s)"))
              (k8s--arm-timer))
       (message "k8s: auto-refresh off"))
   (when (equal? (current-buffer) "*k8s-dashboard*") (k8s--render-data #f)))
 
+;; ── live option watchers ──────────────────────────────────────────────────────
+;; Re-render the dashboard immediately when display options change in
+;; Settings → Plugins or via interactive `set-option`.
+(define (k8s--on-display-option-changed _val)
+  (when (and (k8s--st 'data) (member "*k8s-dashboard*" (buffer-names)))
+    (k8s--render-data (not (equal? (current-buffer) "*k8s-dashboard*")))))
+
+(when (not (package-loaded? k8s--plugin-id))
+  (add-option-watcher "k8s-node-group-label" (lambda (v) (k8s--on-display-option-changed v)))
+  (add-option-watcher "k8s-max-events"       (lambda (v) (k8s--on-display-option-changed v)))
+  (add-option-watcher "k8s-history"          (lambda (v) (k8s--on-display-option-changed v))))
+
 ;; ── keymaps ───────────────────────────────────────────────────────────────────
 ;; Status buffer (no line-number gutter — it's a list view, not code).
-(set-option "line-numbers:k8s-mode" "false")
+(set-option "line-numbers:k8s-mode" #f)
 (define-key "k8s-mode" "r" 'k8s-refresh)
 (define-key "k8s-mode" "g" 'k8s-refresh)
 (define-key "k8s-mode" "tab" 'k8s-toggle-fold)
@@ -1766,7 +1873,7 @@
 ;; Detail buffers: describe / yaml / logs. `y y` copies the current line, `Y` the
 ;; whole buffer (real vim yank can't reach these read-only buffers — see
 ;; k8s-copy-line). Bound in the base keymap so they work with or without evil.
-(set-option "line-numbers:k8s-detail-mode" "false")
+(set-option "line-numbers:k8s-detail-mode" #f)
 (define-key "k8s-detail-mode" "y y" 'k8s-copy-line)
 (define-key "k8s-detail-mode" "shift-y" 'k8s-copy-buffer)
 (define-key "k8s-detail-mode" "n" 'next-line)

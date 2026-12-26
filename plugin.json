@@ -1,0 +1,97 @@
+{
+  "schema_version": 1,
+  "id": "k8s-dashboard",
+  "name": "Kubernetes Dashboard",
+  "version": "0.2.0",
+  "description": "Magit-style kubectl dashboard for inspecting and managing Kubernetes clusters.",
+  "author": "macros-app",
+  "entry": "k8s-dashboard.scm",
+  "depends": [],
+  "options": [
+    {
+      "key": "k8s-command",
+      "label": "kubectl executable",
+      "description": "Path or name of the kubectl binary (use an absolute path if not on GUI PATH).",
+      "type": "string",
+      "default": "kubectl",
+      "section": "General"
+    },
+    {
+      "key": "k8s-node-group-label",
+      "label": "Node group label",
+      "description": "Node label used to group nodes into pools (empty = auto-detect cloud pool label).",
+      "type": "string",
+      "default": "",
+      "section": "Dashboard"
+    },
+    {
+      "key": "k8s-auto-refresh-ms",
+      "label": "Auto-refresh interval (ms)",
+      "description": "Polling interval in milliseconds when auto-refresh is enabled.",
+      "type": "int",
+      "default": 5000,
+      "min": 1000,
+      "max": 60000,
+      "step": 1000,
+      "section": "Dashboard"
+    },
+    {
+      "key": "k8s-history",
+      "label": "Metrics history samples",
+      "description": "Number of CPU and memory samples retained for sparklines and the Trends chart.",
+      "type": "int",
+      "default": 40,
+      "min": 5,
+      "max": 200,
+      "step": 5,
+      "section": "Dashboard"
+    },
+    {
+      "key": "k8s-max-events",
+      "label": "Max warning events",
+      "description": "Maximum number of recent Warning events shown in the Warnings section.",
+      "type": "int",
+      "default": 15,
+      "min": 0,
+      "max": 200,
+      "step": 5,
+      "section": "Dashboard"
+    },
+    {
+      "key": "k8s-log-tail",
+      "label": "Log tail lines",
+      "description": "Number of recent log lines fetched by the logs (l) command.",
+      "type": "int",
+      "default": 500,
+      "min": 10,
+      "max": 10000,
+      "step": 50,
+      "section": "Logs"
+    },
+    {
+      "key": "k8s-shell",
+      "label": "Pod shell",
+      "description": "Shell executable run inside pods by kubectl exec -it.",
+      "type": "string",
+      "default": "/bin/bash",
+      "section": "Shell"
+    },
+    {
+      "key": "k8s-shell-focus",
+      "label": "Pod shell focus",
+      "description": "Which pane keeps focus after opening a split pod shell.",
+      "type": "enum",
+      "default": "terminal",
+      "choices": ["terminal", "dashboard"],
+      "section": "Shell"
+    },
+    {
+      "key": "k8s-shell-keep-on-exit",
+      "label": "Keep exited shell buffer",
+      "description": "Keep the pod shell pane and scrollback open after the shell exits.",
+      "type": "bool",
+      "default": false,
+      "section": "Shell"
+    }
+  ]
+}
