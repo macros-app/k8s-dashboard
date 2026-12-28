@@ -265,12 +265,12 @@
 (define (k8s--pad-left s n) (string-append (k8s--repeat " " (- n (string-length s))) s))
 
 ;; ── JSON access ───────────────────────────────────────────────────────────────
-;; `string->jsexpr` gives hashes keyed by symbol, lists for arrays, floats for
-;; every number and #<void> for null. (k8s--j obj 'a 'b 0 'c) walks a path and
-;; returns #f for anything missing or null.
+;; `string->jsexpr` gives hashes keyed by symbol, lists for arrays, numbers, and
+;; `'null` (or `#<void>` on older Steel builds) for JSON null.
+;; (k8s--j obj 'a 'b 0 'c) walks a path and returns #f for anything missing or null.
 (define (k8s--j obj . path)
   (let loop ((o obj) (p path))
-    (cond ((or (not o) (void? o)) #f)
+    (cond ((or (not o) (void? o) (eq? o 'null)) #f)
           ((null? p) o)
           ((and (symbol? (car p)) (hash? o)) (loop (hash-try-get o (car p)) (cdr p)))
           ((and (integer? (car p)) (list? o) (< (car p) (length o)))
